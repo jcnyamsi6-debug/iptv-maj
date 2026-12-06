@@ -27,6 +27,9 @@ try {
     Remove-Item $pnew, $psha -Force -ErrorAction SilentlyContinue
   }
 } catch {}
+$pubXml = '<RSAKeyValue><Modulus>pGnQstGdcJGto9KhZD4keTCQvZvXeEtLc6/DCQozNp8U3rg0dX5SrCPNJKQaZyHbI0YAr3wZ0y2viJeVWPxhpfTmsgPkgZz2g+Br157Xx7qxiHsA3JU6H31yiwh0ClPrERUtmvPDu6L0FF0uhOYpg+PMZMie/iU5L+5tDSwD+Myx0FwkpvaWZG5N+Z4vvolqndxmfQNJhv/Co251lRUbZQuidukH6wctder4DY1Vs92nvvg8B4NzONfIBk4Z/kaVeA71ZmkOizg9yyBQ3HGYeTC4EjsScPjqT/Kdp9I0StZqEV3yDwD/Lc/uxH0Gp6ckNiHMdeYPUEv+Nh6nbYTnciN2W6leIictVmsUFTNnlsdPXS4MAhuUwv9mrH5SGfxyQd9xFaotryZBt21SOwK8btf1UxPlmY+UVO6I0FNvE0NnVa8L4pf0RHXLgJibN/Sb4dKrsvixwP3zyemhG9Td0QPbO134+00LJZdNjQ75KhiSlh9/bc/sq2xw+NBPtXaF</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>'
+$libPin = @{ "hls.js" = "E5753B10FC65EAE35F21883E684D22C43CE66DE968D35166792585B9B8A3F1A2"; "mpegts.js" = "B83DCCBA1525AE65763B373A85A6513F0B533359292A90083B25B29977A75F90" }
+$script:libChk = @{}
 $expected = ""
 try { $expected = (Get-Content (Join-Path $Root "empreinte.txt") -Raw).Trim().ToUpper() } catch {}
 $actual = ""
@@ -131,6 +134,9 @@ while ($true) {
       if ($ctx.Request.HttpMethod -eq "POST" -and $path -eq "/log") {
         if (-not (Test-Req $ctx.Request) -or $ctx.Request.ContentLength64 -gt 20000) { $ctx.Response.StatusCode = 403; $ctx.Response.Close(); $task = $l.GetContextAsync(); continue }
         $body = (Read-Body $ctx.Request 20000) -replace "[\r\n]+", " "
+        $body = [regex]::Replace($body, '/(live|movie|series|timeshift)/[^/\s"]+/[^/\s"]+/', '/$1/***/***/')
+        $body = [regex]::Replace($body, '(?i)(username|password|user|pass|token)=[^&\s"]+', '$1=***')
+        try { if ((Test-Path $logFile) -and (Get-Item $logFile).Length -gt 2000000) { [System.IO.File]::WriteAllText($logFile, "", [System.Text.Encoding]::UTF8) } } catch {}
         $line = ((Get-Date -Format "yyyy-MM-dd HH:mm:ss") + " " + $body + "`r`n")
         try { [System.IO.File]::AppendAllText($logFile, $line, [System.Text.Encoding]::UTF8) } catch { try { [System.IO.File]::AppendAllText((Join-Path $Root "iptv-log2.txt"), $line, [System.Text.Encoding]::UTF8) } catch {} }
         $ctx.Response.StatusCode = 204
@@ -195,7 +201,19 @@ while ($true) {
             $base = (Get-Content (Join-Path $Root "maj.txt") -Raw).Trim().TrimEnd("/")
             if ($base -notmatch "^https://") { throw "url" }
             $nonce = [guid]::NewGuid().ToString("N")
-            $j = (Invoke-WebRequest -UseBasicParsing -Uri ($base + "/version.json?t=" + $nonce) -TimeoutSec 30).Content | ConvertFrom-Json
+            $jb = (Invoke-WebRequest -UseBasicParsing -Uri ($base + "/version.json?t=" + $nonce) -TimeoutSec 30).RawContentStream.ToArray()
+            $sg = (Invoke-WebRequest -UseBasicParsing -Uri ($base + "/version.sig?t=" + $nonce) -TimeoutSec 30).Content
+            if ($sg -is [byte[]]) { $sg = [System.Text.Encoding]::ASCII.GetString($sg) }
+            $rsa = New-Object System.Security.Cryptography.RSACryptoServiceProvider
+            $rsa.FromXmlString($pubXml)
+            if (-not $rsa.VerifyData($jb, "SHA256", [Convert]::FromBase64String(([string]$sg).Trim()))) { throw "signature" }
+            $j = [System.Text.Encoding]::UTF8.GetString($jb) | ConvertFrom-Json
+            if (-not $j.ssha) { throw "manifeste" }
+            $curB = 0.0; $newB = 0.0
+            try { $cm = [regex]::Match([System.IO.File]::ReadAllText((Join-Path $Root "index.html"), [System.Text.Encoding]::UTF8), 'iptv-build" content="v([0-9]+\.[0-9]+)'); if ($cm.Success) { $curB = [double]::Parse($cm.Groups[1].Value, [Globalization.CultureInfo]::InvariantCulture) } } catch {}
+            $nm = [regex]::Match([string]$j.build, '^v([0-9]+\.[0-9]+)-'); if (-not $nm.Success) { throw "build" }
+            $newB = [double]::Parse($nm.Groups[1].Value, [Globalization.CultureInfo]::InvariantCulture)
+            if ($newB -lt $curB) { throw "retour" }
             $r = Invoke-WebRequest -UseBasicParsing -Uri ($base + "/index.html?t=" + $nonce) -TimeoutSec 60
             $bytes = $r.RawContentStream.ToArray()
             $sha = [BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace("-", "")
@@ -266,7 +284,7 @@ while ($true) {
                   if ($qi -ge 0 -and $qi -le 40) { $sa += " -map 0:s:$($qi)? -c:s webvtt -flush_packets 1 -f webvtt `"$td2/sub$($qi).vtt`""; $cnt++ }
                 }
               }
-              $fa = "-hide_banner -loglevel error -nostdin -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -readrate 2 -readrate_initial_burst 90 -analyzeduration 2000000 -probesize 4000000 $ssa-i `"$u`" -map 0:v:0 -map 0:a:$($ai)? -c:v copy -tag:v:0 hvc1 -c:a aac -b:a 192k -ac 2 -f hls -hls_time 2 -hls_list_size 0 -hls_playlist_type event -hls_segment_type fmp4 -hls_fmp4_init_filename init.mp4 -hls_flags independent_segments -hls_segment_filename `"$td2/s%05d.m4s`" `"$td2/index.m3u8`"$sa"
+              $fa = "-hide_banner -loglevel error -nostdin -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -readrate 2 -readrate_initial_burst 90 -protocol_whitelist http,https,tcp,tls,crypto -analyzeduration 2000000 -probesize 4000000 $ssa-i `"$u`" -map 0:v:0 -map 0:a:$($ai)? -c:v copy -tag:v:0 hvc1 -c:a aac -b:a 192k -ac 2 -f hls -hls_time 2 -hls_list_size 0 -hls_playlist_type event -hls_segment_type fmp4 -hls_fmp4_init_filename init.mp4 -hls_flags independent_segments -hls_segment_filename `"$td2/s%05d.m4s`" `"$td2/index.m3u8`"$sa"
               $rp = ($tdir -replace "\\", "/") -replace ":", "\:"
               $env:FFREPORT = "file=$rp/ff.log:level=32"
               $script:fp = Start-Process -FilePath $ffExe -ArgumentList $fa -WindowStyle Hidden -PassThru
@@ -308,6 +326,10 @@ while ($true) {
       } elseif ($ctx.Request.HttpMethod -eq "GET" -and $ctx.Request.Url.Host -eq "localhost" -and ($path -eq "/lib/hls.js" -or $path -eq "/lib/mpegts.js")) {
         $ln = $path.Substring(5)
         $lf = Join-Path (Join-Path $Root "lib") $ln
+        if ((Test-Path $lf) -and -not $script:libChk[$ln]) {
+          $hh = (Get-FileHash -Algorithm SHA256 -Path $lf).Hash.ToUpper()
+          if ($hh -eq $libPin[$ln]) { $script:libChk[$ln] = $true } else { Remove-Item $lf -Force -ErrorAction SilentlyContinue }
+        }
         if (-not (Test-Path $lf)) {
           try {
             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -316,7 +338,7 @@ while ($true) {
             New-Item -ItemType Directory -Force -Path (Join-Path $Root "lib") | Out-Null
             $lr = Invoke-WebRequest -UseBasicParsing -Uri $lu -TimeoutSec 20
             $lbts = $lr.RawContentStream.ToArray()
-            if ($lbts.Length -gt 50000) { [System.IO.File]::WriteAllBytes($lf, $lbts) }
+            if ($lbts.Length -gt 50000 -and ([BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash($lbts)).Replace("-", "") -eq $libPin[$ln])) { [System.IO.File]::WriteAllBytes($lf, $lbts); $script:libChk[$ln] = $true }
           } catch {}
         }
         if (Test-Path $lf) {
