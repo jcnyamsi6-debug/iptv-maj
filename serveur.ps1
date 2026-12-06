@@ -90,7 +90,22 @@ $tdir = Join-Path $env:TEMP "jiptv-trans"
 $ffSt = Join-Path $env:TEMP "jiptv-ffstatus.txt"
 $script:fp = $null
 function Stop-Orphans { try { if (-not (Get-Process -Name ffmpeg -ErrorAction SilentlyContinue)) { return }; Get-CimInstance Win32_Process -Filter "Name='ffmpeg.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*jiptv-trans*" } | ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } catch {} } } catch {} }
-function Stop-Trans { try { if ($script:fp -and -not $script:fp.HasExited) { $script:fp.Kill(); [void]$script:fp.WaitForExit(1500) } } catch {}; $script:fp = $null; Stop-Orphans; try { if (Test-Path $tdir) { Remove-Item (Join-Path $tdir "*") -Force -ErrorAction SilentlyContinue } } catch {} }
+try { Add-Type -Namespace JIptv -Name Proc -MemberDefinition '[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr h); [DllImport("ntdll.dll")] public static extern int NtResumeProcess(IntPtr h);' -ErrorAction Stop; $script:canPause = $true } catch { $script:canPause = $false }
+$script:maxReq = 0; $script:tpaused = $false; $script:tTick = Get-Date
+# conversion : efface les morceaux deja vus (5 min gardees) et met ffmpeg en pause quand il a plus de 3 min d'avance, pour ne pas remplir le disque
+function Step-Trans {
+  if (-not $script:fp -or $script:fp.HasExited -or -not (Test-Path $tdir)) { return }
+  try {
+    $top = -1; $segs = @(Get-ChildItem $tdir -Filter "s?????.m4s" -ErrorAction SilentlyContinue)
+    foreach ($s in $segs) { $n = [int]$s.Name.Substring(1, 5); if ($n -gt $top) { $top = $n }; if ($n -lt ($script:maxReq - 150)) { Remove-Item $s.FullName -Force -ErrorAction SilentlyContinue } }
+    $ahead = $top - $script:maxReq
+    if ($script:canPause) {
+      if (-not $script:tpaused -and $ahead -gt 90) { [void][JIptv.Proc]::NtSuspendProcess($script:fp.Handle); $script:tpaused = $true }
+      elseif ($script:tpaused -and $ahead -lt 40) { [void][JIptv.Proc]::NtResumeProcess($script:fp.Handle); $script:tpaused = $false }
+    }
+  } catch {}
+}
+function Stop-Trans { try { if ($script:fp -and -not $script:fp.HasExited) { if ($script:tpaused -and $script:canPause) { [void][JIptv.Proc]::NtResumeProcess($script:fp.Handle) }; $script:fp.Kill(); [void]$script:fp.WaitForExit(1500) } } catch {}; $script:fp = $null; $script:maxReq = 0; $script:tpaused = $false; Stop-Orphans; try { if (Test-Path $tdir) { Remove-Item (Join-Path $tdir "*") -Force -ErrorAction SilentlyContinue } } catch {} }
 Stop-Orphans
 $instTpl = @'
 $ErrorActionPreference = 'Stop'
@@ -103,6 +118,12 @@ try {
   $x = Join-Path $env:TEMP 'jiptv-ffx'
   if (Test-Path $x) { Remove-Item $x -Recurse -Force }
   Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip' -OutFile $z
+  # verification d'integrite : empreinte publiee avec la meme version
+  $cs = (Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/checksums.sha256').Content
+  if ($cs -is [byte[]]) { $cs = [System.Text.Encoding]::ASCII.GetString($cs) }
+  $want = ([regex]::Match($cs, '(?im)^([0-9a-f]{64})\s+\*?ffmpeg-master-latest-win64-lgpl\.zip\s*$')).Groups[1].Value.ToUpper()
+  $got = (Get-FileHash -Algorithm SHA256 -Path $z).Hash.ToUpper()
+  if (-not $want -or $want -ne $got) { Remove-Item $z -Force; throw "empreinte ffmpeg incorrecte" }
   Expand-Archive -Force -Path $z -DestinationPath $x
   $e = Get-ChildItem $x -Recurse -Filter ffmpeg.exe | Select-Object -First 1
   New-Item -ItemType Directory -Force -Path 'FFDIR' | Out-Null
@@ -270,7 +291,8 @@ while ($true) {
               if (Test-Path $tdir) { Remove-Item (Join-Path $tdir "*") -Force -ErrorAction SilentlyContinue } else { New-Item -ItemType Directory -Force -Path $tdir | Out-Null }
               $ss = [int]$rb.ss
               $ssa = ""
-              if ($ss -gt 0) { $ssa = "-ss $ss " }
+              # -noaccurate_seek : image (copiee) et son (converti) repartent du meme point, sinon le son est decale de plusieurs secondes
+              if ($ss -gt 0) { $ssa = "-ss $ss -noaccurate_seek " }
               $ai = 0
               if ($null -ne $rb.ai) { $ai = [int]$rb.ai }
               if ($ai -lt 0 -or $ai -gt 40) { $ai = 0 }
@@ -313,6 +335,7 @@ while ($true) {
         } else { $ctx.Response.StatusCode = 403 }
       } elseif ($ctx.Request.HttpMethod -eq "GET" -and $ctx.Request.Url.Host -eq "localhost" -and $path -match '^/t/([0-9a-f]{32})/([A-Za-z0-9._]+)$' -and $Matches[1] -eq $tok) {
         $tf = Join-Path $tdir $Matches[2]
+        if ($Matches[2] -match '^s(\d{5})\.m4s$') { $sq = [int]$Matches[1]; if ($sq -gt $script:maxReq) { $script:maxReq = $sq } }
         if (Test-Path $tf) {
           $tb = $null
           try { $fs = New-Object System.IO.FileStream($tf, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite); $ms2 = New-Object System.IO.MemoryStream; $fs.CopyTo($ms2); $fs.Close(); $tb = $ms2.ToArray() } catch {}
@@ -375,6 +398,7 @@ while ($true) {
     } catch {}
     $task = $l.GetContextAsync()
   }
+  if (((Get-Date) - $script:tTick).TotalMilliseconds -gt 1500) { $script:tTick = Get-Date; Step-Trans }
   if ($p -and $p.HasExited -and ((Get-Date) - $last).TotalSeconds -gt 60) { break }
 }
 Stop-Trans
