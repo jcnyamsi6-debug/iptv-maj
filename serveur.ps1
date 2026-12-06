@@ -239,7 +239,7 @@ while ($true) {
             $bytes = $r.RawContentStream.ToArray()
             $sha = [BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace("-", "")
             if ($sha -ne ([string]$j.sha).ToUpper()) { throw "empreinte" }
-            $head = [System.Text.Encoding]::UTF8.GetString($bytes, 0, [Math]::Min(4000, $bytes.Length))
+            $head = [System.Text.Encoding]::UTF8.GetString($bytes, 0, [Math]::Min(400000, $bytes.Length))
             if ($bytes.Length -lt 50000 -or $head -notmatch 'name="iptv-build"') { throw "format" }
             [System.IO.File]::WriteAllBytes((Join-Path $Root "index.html.new"), $bytes)
             Move-Item -Force (Join-Path $Root "index.html.new") (Join-Path $Root "index.html")
