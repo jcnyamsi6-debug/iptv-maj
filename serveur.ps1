@@ -105,6 +105,21 @@ function Step-Trans {
     }
   } catch {}
 }
+# Adresse finale du film : le fournisseur redirige chaque requete (environ 0,5 s a chaque fois, et un saut en fait 2 ou 3).
+# On la demande une fois et on la garde 2 minutes : ouverture + saut d'environ 2,4 s a 0,85 s (mesure du 06/12/2026).
+$script:rcache = @{}
+function Resolve-Final([string]$u) {
+  try {
+    $c = $script:rcache[$u]
+    if ($c -and ((Get-Date) - $c.t).TotalSeconds -lt 120) { return $c.l }
+    $h = [Net.HttpWebRequest]::Create($u); $h.Method = "GET"; $h.AddRange(0, 0); $h.AllowAutoRedirect = $false; $h.Timeout = 4000; $h.UserAgent = "Lavf/61"
+    $r = $null; try { $r = $h.GetResponse() } catch [Net.WebException] { $r = $_.Exception.Response }
+    if (-not $r) { return $u }
+    $sc = [int]$r.StatusCode; $l = [string]$r.Headers["Location"]; $r.Close()
+    if ($sc -ge 300 -and $sc -lt 400 -and $l -match '^https?://[A-Za-z0-9._~:/?#@&+,;=%\-]+$') { $script:rcache[$u] = @{ l = $l; t = (Get-Date) }; return $l }
+  } catch {}
+  return $u
+}
 function Stop-Trans { try { if ($script:fp -and -not $script:fp.HasExited) { if ($script:tpaused -and $script:canPause) { [void][JIptv.Proc]::NtResumeProcess($script:fp.Handle) }; $script:fp.Kill(); [void]$script:fp.WaitForExit(1500) } } catch {}; $script:fp = $null; $script:maxReq = 0; $script:tpaused = $false; Stop-Orphans; try { if (Test-Path $tdir) { Remove-Item (Join-Path $tdir "*") -Force -ErrorAction SilentlyContinue } } catch {} }
 Stop-Orphans
 $instTpl = @'
@@ -297,6 +312,7 @@ while ($true) {
               if ($null -ne $rb.ai) { $ai = [int]$rb.ai }
               if ($ai -lt 0 -or $ai -gt 40) { $ai = 0 }
               $td2 = $tdir -replace "\\", "/"
+              $u = Resolve-Final $u
               $sa = ""
               if ($null -ne $rb.sn) {
                 $cnt = 0
