@@ -477,7 +477,7 @@ function crow(c){var r=document.createElement("div"),l=document.createElement("d
  r.ondblclick=function(){play(c,tvList)};return r}
 function buildTv(){var q=($("q").value||"").trim().toLowerCase(),L=pool().filter(function(c){return!q||(c.name+" "+c.group).toLowerCase().indexOf(q)>-1}),g={},ks=[],box=$("chl");
  L.forEach(function(c){var k=langOf(c);if(!g[k]){g[k]=[];ks.push(k)}g[k].push(c)});
- ks.sort(function(a,b){if(a==b)return 0;if(a=="Autres")return 1;if(b=="Autres")return-1;if(a=="Français")return-1;if(b=="Français")return 1;return g[b].length-g[a].length});
+ ks.sort(function(a,b){if(a==b)return 0;if(a=="Autres")return 1;if(b=="Autres")return-1;var F1=LANG=="en"?"Anglais":"Français";if(a==F1)return-1;if(b==F1)return 1;return g[b].length-g[a].length});
  tvList=[];ks.forEach(function(k){g[k].sort(function(a,b){return a.name.localeCompare(b.name,"fr",{numeric:true})});tvList=tvList.concat(g[k])});
  $("chh").textContent="Chaînes par langue ("+L.length+")";box.innerHTML="";
  if(!L.length){box.innerHTML='<p class="empty">Aucune chaîne.</p>';return}
